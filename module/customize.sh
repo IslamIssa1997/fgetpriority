@@ -3,8 +3,10 @@ SKIPUNZIP=0
 
 # This file is adapted from the uidfake project
 
-export MODULE_HOT_INSTALL_REQUEST="true"
-export MODULE_HOT_RUN_SCRIPT="service.sh"
+# Module updates require a reboot: never hot-run service.sh over a module that
+# may already be live (patched syscalls could branch into freed code).
+export MODULE_HOT_INSTALL_REQUEST="false"
+unset MODULE_HOT_RUN_SCRIPT
 
 ui_print "- Installing the LKM driver"
 

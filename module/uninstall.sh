@@ -1,9 +1,9 @@
 #!/system/bin/sh
 PATH=/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/system/bin:/vendor/bin:$PATH
 
-if [ "$KSU_LATE_LOAD" = "1" ]; then
-	(lsmod 2>/dev/null | grep -qw fgetpriority && rmmod fgetpriority) >/dev/null 2>&1 &
-fi
+# Do not unload the kernel module at runtime: the priority syscalls branch
+# into module code with no reference held (and the module pins itself), so an
+# in-flight call could run freed code. Module removal completes on reboot.
 
 # Stop HMA-OSS auto-sync watcher before removing runtime directory
 WATCH_PID_FILE="/data/adb/fgetpriority/.watch.pid"

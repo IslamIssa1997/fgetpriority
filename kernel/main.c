@@ -289,6 +289,7 @@ __weak long copy_from_kernel_nofault(void *dst, const void *src, size_t size)
 
 #include "arch.h"
 #include "arm64_branch_patch.h"
+#include "conflict.c"
 #include "routine.h"
 #include "routine_kp.c"
 #include "routine_raw.c"
@@ -302,6 +303,10 @@ static int __init fgetpriority_init(void)
 	if (err)
 		return err;
 #endif
+	int cret = fgp_conflict_init();
+	if (cret)
+		return cret;
+
 	int ret =
 #ifdef MODULE
 		force_kprobe ? -EOPNOTSUPP :
@@ -317,12 +322,20 @@ static int __init fgetpriority_init(void)
 		goto done;
 
 	pr_info("init: kp fallback failed! ret: %d\n", ret);
+	fgp_conflict_exit();
 	return ret;
 
 done:;
 #ifdef MODULE
 	mod_kobj_parent_backup = THIS_MODULE->mkobj.kobj.parent;
 	kobject_del(&THIS_MODULE->mkobj.kobj);
+	/*
+	 * Pin the module: the hooks are reached through patched syscall
+	 * branches that hold no module reference, so a runtime rmmod could
+	 * free code an in-flight syscall is still executing. Keep it loaded;
+	 * module updates and removal take effect only after a reboot.
+	 */
+	try_module_get(THIS_MODULE);
 #endif
 	pr_info("init: ok!\n");
 	return ret;
@@ -348,6 +361,7 @@ static void __exit fgetpriority_exit(void)
 	getpriority_kp_exit();
 	synchronize_rcu();
 	rcu_barrier();
+	fgp_conflict_exit();
 	fgp_state_cleanup();
 	pr_info("exit: ignore rmmod dmesg splat. #notabug\n");
 	pr_info("exit: Goodbye!\n");
