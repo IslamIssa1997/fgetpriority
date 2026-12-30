@@ -316,9 +316,15 @@ static int __init fgetpriority_init(void)
 	if (err)
 		return err;
 #endif
+	int cret = fgp_conflict_init();
+	if (cret)
+		return cret;
+
 	int st_err = fgp_state_init();
-	if (st_err)
+	if (st_err) {
+		fgp_conflict_exit();
 		return st_err;
+	}
 
 	int ret =
 #ifdef MODULE
@@ -336,6 +342,7 @@ static int __init fgetpriority_init(void)
 
 	pr_info("init: kp fallback failed! ret: %d\n", ret);
 	fgp_state_cleanup();
+	fgp_conflict_exit();
 	return ret;
 
 done:;

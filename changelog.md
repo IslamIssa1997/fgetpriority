@@ -1,3 +1,11 @@
+## v0.1.8-h1 (versionCode 14)
+
+Fork of Afefegeb v0.1.8 with two hardening additions carried forward:
+- **Tosya conflict guard** (`kernel/conflict.c`): refuses to load when the Tosya module (which hooks the same `find_user` call) is present — checks builtin symbols, scans loaded modules, and rejects a later Tosya load via a `MODULE_STATE_COMING` notifier. Fails open if the module list is not inspectable, and never delists itself (service.sh relies on lsmod).
+- **Reboot-only unload**: the module pins itself with `try_module_get()`, and service.sh / uninstall.sh / customize.sh no longer rmmod a live module. Updates apply on reboot, closing the window where a patched syscall could branch into freed code. Afefegeb's KPM-backend and non-GKI branches are preserved.
+
+Includes all of upstream Afefegeb v0.1.8 (YukiZygisk fix, default isolated-process filtering, >128MB Tier-2 find_user detour, .ko shrink, experimental KPM driver).
+
 ## v0.1.8 (versionCode 13)
 
 ### 中文说明

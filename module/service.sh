@@ -16,14 +16,15 @@ if [ -x "$MODDIR/bin/fgpctl" ] && "$MODDIR/bin/fgpctl" status 2>/dev/null | grep
 	# KernelPatch KPM driver is active; keep it untouched and skip LKM insmod/rmmod
 	NEED_LOAD=0
 elif lsmod 2>/dev/null | grep -qw fgetpriority; then
-	if [ "$FORCE_RELOAD" = "0" ] && [ -f "$MARKER" ] && [ "$(cat "$MARKER" 2>/dev/null)" = "$CUR_VC" ]; then
-		# Freshly loaded by post-fs-data.sh for this exact module version: keep live iso_host table
-		rm -f "$MARKER" 2>/dev/null
-		NEED_LOAD=0
-	else
-		# Hot-install upgrade (temp root) or explicit WebUI reload: swap in the new .ko
-		rm -f "$MARKER" 2>/dev/null
-		rmmod fgetpriority 2>/dev/null
+	# Module is already live. Never rmmod a live module: the priority
+	# syscalls branch directly into module code with no module reference
+	# held, so unloading could free code an in-flight call is still running
+	# (the module also pins itself in-kernel). Updates and WebUI reloads
+	# therefore take effect only after a reboot.
+	rm -f "$MARKER" 2>/dev/null
+	NEED_LOAD=0
+	if [ "$FORCE_RELOAD" = "1" ]; then
+		echo "fgetpriority is already loaded; reboot to apply the updated module" >&2
 	fi
 elif [ ! -f "$KO" ]; then
 	# Non-GKI install without a matching .ko (e.g. using KernelPatch KPM)
