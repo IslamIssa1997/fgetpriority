@@ -1,3 +1,7 @@
+## v0.1.8-h2 (versionCode 15)
+
+- **Full lsmod self-hide (delist)**: in addition to removing the `/sys/module` entry, the module now delists itself from the kernel module list (`list_del_init` under `module_mutex`), so `lsmod` / `/proc/modules` no longer show it. Load detection moved off `lsmod` onto the live hook: `service.sh` now probes `fgpctl ping` (and `post-fs-data.sh` already did), so the self-hide can't cause a double-load.
+
 ## v0.1.8-h1 (versionCode 14)
 
 Fork of Afefegeb v0.1.8 with two hardening additions carried forward:

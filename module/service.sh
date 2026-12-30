@@ -15,12 +15,13 @@ NEED_LOAD=1
 if [ -x "$MODDIR/bin/fgpctl" ] && "$MODDIR/bin/fgpctl" status 2>/dev/null | grep -q '"backend":"kpm"'; then
 	# KernelPatch KPM driver is active; keep it untouched and skip LKM insmod/rmmod
 	NEED_LOAD=0
-elif lsmod 2>/dev/null | grep -qw fgetpriority; then
-	# Module is already live. Never rmmod a live module: the priority
-	# syscalls branch directly into module code with no module reference
-	# held, so unloading could free code an in-flight call is still running
-	# (the module also pins itself in-kernel). Updates and WebUI reloads
-	# therefore take effect only after a reboot.
+elif [ -x "$MODDIR/bin/fgpctl" ] && "$MODDIR/bin/fgpctl" ping >/dev/null 2>&1; then
+	# Module is already live. It delists itself from lsmod / /proc/modules,
+	# so presence is detected via the live hook (fgpctl ping), not lsmod.
+	# Never rmmod a live module: the priority syscalls branch directly into
+	# module code with no module reference held, so unloading could free
+	# code an in-flight call is still running (the module also pins itself
+	# in-kernel). Updates and WebUI reloads take effect only after a reboot.
 	rm -f "$MARKER" 2>/dev/null
 	NEED_LOAD=0
 	if [ "$FORCE_RELOAD" = "1" ]; then

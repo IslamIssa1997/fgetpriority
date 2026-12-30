@@ -121,3 +121,22 @@ static void fgp_conflict_exit(void)
 	}
 	WRITE_ONCE(fgp_conflict_armed, false);
 }
+
+/*
+ * Delist the module from the kernel module list so lsmod / /proc/modules
+ * (and /sys/module, already removed via kobject_del) can no longer see it.
+ * Reuses the module_mutex / modules pointers resolved in fgp_conflict_init();
+ * no-ops if they were not resolvable. Load detection moves off lsmod onto the
+ * live fgpctl hook (see service.sh / post-fs-data.sh). The module is pinned
+ * (try_module_get) and never unloaded at runtime, so it is not re-added.
+ */
+static void fgp_conflict_hide_self(void)
+{
+#ifdef MODULE
+	if (!READ_ONCE(fgp_conflict_armed) || !fgp_module_mutex || !fgp_modules)
+		return;
+	mutex_lock(fgp_module_mutex);
+	list_del_init(&THIS_MODULE->list);
+	mutex_unlock(fgp_module_mutex);
+#endif
+}

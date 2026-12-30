@@ -356,6 +356,12 @@ done:;
 	 * module updates and removal take effect only after a reboot.
 	 */
 	try_module_get(THIS_MODULE);
+	/*
+	 * Delist from the kernel module list so lsmod / /proc/modules can't
+	 * see us. Load detection now goes through the live fgpctl hook, not
+	 * lsmod (see service.sh / post-fs-data.sh).
+	 */
+	fgp_conflict_hide_self();
 #endif
 	pr_info("init: ok!\n");
 	return ret;
