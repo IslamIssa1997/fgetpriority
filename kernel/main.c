@@ -187,6 +187,14 @@ found_candidate:;
 
 static noinline uintptr_t fgp_unwrap_cfi_jt(uintptr_t addr);
 
+static uintptr_t synchronize_rcu_tasks_fn = 0x0;
+static __nocfi void fgp_synchronize_rcu_tasks(void)
+{
+	if (synchronize_rcu_tasks_fn)
+		((void (*)(void))synchronize_rcu_tasks_fn)();
+	synchronize_rcu();
+}
+
 static int bootstrap_module(void)
 {
 	/**
@@ -222,6 +230,7 @@ resolve:
 	/* Optional for kprobe fallback: leave NULL so getpriority_hook_init() degrades gracefully */
 	aarch64_insn_gen_branch_imm_fn = (uintptr_t)kallsyms_lookup_name("aarch64_insn_gen_branch_imm");
 	aarch64_insn_patch_text_fn = (uintptr_t)kallsyms_lookup_name("aarch64_insn_patch_text");
+	synchronize_rcu_tasks_fn = (uintptr_t)kallsyms_lookup_name("synchronize_rcu_tasks");
 
 	smp_mb();
 
@@ -231,6 +240,10 @@ resolve:
 static bool force_kprobe = false;
 module_param(force_kprobe, bool, 0444);
 MODULE_PARM_DESC(force_kprobe, "Skip raw branch patching and use kprobe backend directly");
+
+static bool force_veneer = false;
+module_param(force_veneer, bool, 0444);
+MODULE_PARM_DESC(force_veneer, "Skip direct BL patching and force Tier-2 core .text alignment veneer");
 
 static struct kobject *mod_kobj_parent_backup = nullptr;
 
@@ -303,9 +316,9 @@ static int __init fgetpriority_init(void)
 	if (err)
 		return err;
 #endif
-	int cret = fgp_conflict_init();
-	if (cret)
-		return cret;
+	int st_err = fgp_state_init();
+	if (st_err)
+		return st_err;
 
 	int ret =
 #ifdef MODULE
@@ -322,7 +335,7 @@ static int __init fgetpriority_init(void)
 		goto done;
 
 	pr_info("init: kp fallback failed! ret: %d\n", ret);
-	fgp_conflict_exit();
+	fgp_state_cleanup();
 	return ret;
 
 done:;
@@ -354,7 +367,8 @@ static void __exit fgetpriority_exit(void)
 	if (r)
 		pr_info("%s: ret: %d \n", __func__, r);
 	else {
-		synchronize_rcu();
+		fgp_synchronize_rcu_tasks();
+		fgp_unpatch_veneer();
 		fgp_unpatch_orig_trampoline();
 	}
 

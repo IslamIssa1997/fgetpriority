@@ -61,8 +61,44 @@ __weak s32 aarch64_get_branch_offset(u32 insn)
 #define BRANCH_TYPE_B_OR_BL	3
 
 #define FGP_AARCH64_NOP		0xd503201fU
+#define FGP_AARCH64_BTI_C	0xd503245fU
 #define FGP_AARCH64_BTI_MASK	0xffffff3fU
 #define FGP_AARCH64_BTI_VAL	0xd503241fU
+#define FGP_AARCH64_BR_X16	0xd61f0200U
+
+#define FGP_VENEER_INSNS	6U
+#define FGP_VENEER_BYTES	(FGP_VENEER_INSNS * sizeof(uint32_t))
+#define FGP_VENEER_SLOT_STRIDE	32U
+
+/* Emit 4-instruction 64-bit immediate materialization into general register rd (0..30). */
+static inline void fgp_arm64_emit_mov64(uint32_t *out, uint32_t rd, uint64_t val)
+{
+	rd &= 0x1fU;
+	out[0] = 0xd2800000U | (((uint32_t)((val >>  0) & 0xffffU)) << 5) | rd; /* movz Xd, #imm0 */
+	out[1] = 0xf2a00000U | (((uint32_t)((val >> 16) & 0xffffU)) << 5) | rd; /* movk Xd, #imm16, lsl #16 */
+	out[2] = 0xf2c00000U | (((uint32_t)((val >> 32) & 0xffffU)) << 5) | rd; /* movk Xd, #imm32, lsl #32 */
+	out[3] = 0xf2e00000U | (((uint32_t)((val >> 48) & 0xffffU)) << 5) | rd; /* movk Xd, #imm48, lsl #48 */
+}
+
+/*
+ * Emit a 24-byte pure-instruction long-range veneer (BTI-c + XOM compatible):
+ *   bti c
+ *   movz/movk x16, #target
+ *   br x16
+ * Contains zero inline literal data (.quad) and preserves x30 (LR), so callers
+ * invoke it via a single atomic 4-byte BL and callee returns directly to caller.
+ */
+static inline void fgp_arm64_build_veneer(uint32_t out[FGP_VENEER_INSNS], uint64_t target)
+{
+	out[0] = FGP_AARCH64_BTI_C;
+	fgp_arm64_emit_mov64(&out[1], 16U, target);
+	out[5] = FGP_AARCH64_BR_X16;
+}
+
+static inline bool fgp_arm64_is_padding_insn(uint32_t insn)
+{
+	return insn == 0U || insn == FGP_AARCH64_NOP;
+}
 
 /*
  * Under CONFIG_CFI_CLANG=y (Linux 5.10/5.15 jump-table CFI), taking the address

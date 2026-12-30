@@ -59,10 +59,12 @@
 #define FGP_MAX_TARGET_WORDS     (((APPID_COUNT + 1U) + FGP_WORD_BITS - 1U) / FGP_WORD_BITS)
 #define FGP_DEFAULT_TARGET_WORDS 16U
 
-/* Hook backend identifier */
+/* Hook backend identifier (bits [1:0] = legacy kind; bits [6:5] in FGP_STAT_PACKED carry high bits [3:2]) */
 #define FGP_BACKEND_NONE         0U
 #define FGP_BACKEND_RAW          1U
 #define FGP_BACKEND_KPROBE       2U
+#define FGP_BACKEND_KPM          3U
+#define FGP_BACKEND_RAW_VENEER   5U /* Low 2 bits = 1 (backward-compat "raw" for old fgpctl), bit 2 = veneer */
 
 /* Target policy modes */
 #define FGP_MODE_BLACKLIST       0U /* Hide only appIds in hidden bitmap */
@@ -206,26 +208,14 @@ struct fgp_state {
 static u32 fgp_backend_type = FGP_BACKEND_NONE;
 
 /*
- * Double-buffered configuration state.
+ * Double-buffered configuration state and isolated-host map.
+ * Allocated via kvzalloc() in fgp_state_init() so fgetpriority.ko keeps its
+ * module_alloc() footprint ~20 KB instead of ~170 KB, dramatically improving
+ * placement inside ARM64's 128 MB module_direct_base window.
  * Starts in safe pass-through (BLACKLIST with static zero fallback, caller_eff[]=0)
  * so there is never a boot-time hide-all window before service.sh commits.
  */
-static struct fgp_state fgp_states[2] = {
-	[0] = {
-		.caller_mode = FGP_CALLER_ALL,
-		.flags = FGP_DEFAULT_FLAGS,
-		.words = fgp_zero_word,
-		.slot_mode = fgp_zero_mode,
-		.rcu_safe = true,
-	},
-	[1] = {
-		.caller_mode = FGP_CALLER_ALL,
-		.flags = FGP_DEFAULT_FLAGS,
-		.words = fgp_zero_word,
-		.slot_mode = fgp_zero_mode,
-		.rcu_safe = true,
-	},
-};
+static struct fgp_state *fgp_states = NULL;
 
 static void fgp_rcu_mark_safe(struct rcu_head *head)
 {
@@ -244,7 +234,20 @@ static inline void fgp_retire_old_active(struct fgp_state *old_act)
 static u32 fgp_active_idx = 0U;
 static u32 fgp_ss_tgid = 0U;
 static DEFINE_SPINLOCK(fgp_ctl_lock);
-static DECLARE_BITMAP(fgp_seen_slots, FGP_MAX_PROFILES + 1U);
+static unsigned long *fgp_seen_slots = NULL;
+
+/*
+ * Lock-free runtime mapping from isolated caller -> host appId (10000..19999
+ * or 0 = unmapped). Kept outside fgp_states[2] so WebUI/HMA config reloads
+ * never wipe live isolated process ownership.
+ *   - User 0: O(1) table indexed by (iso_appid - 90000) [20 KB, kvzalloc'd].
+ *   - Non-zero users (work profile / dual apps): 128-entry atomic 64-bit table
+ *     packing ((u64)iso_uid << 16) | host_app so multi-user UIDs never collide.
+ */
+static u16 *fgp_iso_host = NULL;
+static u64 fgp_iso_non0[FGP_ISO_NON0_MAX];
+static u32 fgp_iso_non0_next = 0U;
+static u32 fgp_iso_mapped_cnt = 0U;
 
 /* Async shadow buffer resize state (runs in sleepable workqueue context) */
 static bool fgp_alloc_busy = false;
@@ -326,34 +329,60 @@ static inline void fgp_state_cleanup(void)
 	u32 i;
 
 	cancel_work_sync(&fgp_alloc_work);
-	for (i = 0U; i < 2U; i++) {
-		if (fgp_states[i].words_cap > 0U) {
-			kvfree(fgp_states[i].words);
-			fgp_states[i].words = fgp_zero_word;
-			fgp_states[i].words_cap = 0U;
+	if (fgp_states) {
+		for (i = 0U; i < 2U; i++) {
+			if (fgp_states[i].words_cap > 0U) {
+				kvfree(fgp_states[i].words);
+				fgp_states[i].words = fgp_zero_word;
+				fgp_states[i].words_cap = 0U;
+			}
+			if (fgp_states[i].slots_cap > 0U) {
+				kvfree(fgp_states[i].slot_mode);
+				fgp_states[i].slot_mode = fgp_zero_mode;
+				fgp_states[i].slots_cap = 0U;
+			}
+			fgp_states[i].num_slots = 0U;
+			fgp_states[i].stride_words = 0U;
 		}
-		if (fgp_states[i].slots_cap > 0U) {
-			kvfree(fgp_states[i].slot_mode);
-			fgp_states[i].slot_mode = fgp_zero_mode;
-			fgp_states[i].slots_cap = 0U;
-		}
-		fgp_states[i].num_slots = 0U;
-		fgp_states[i].stride_words = 0U;
+		kvfree(fgp_states);
+		fgp_states = NULL;
+	}
+	if (fgp_iso_host) {
+		kvfree(fgp_iso_host);
+		fgp_iso_host = NULL;
+	}
+	if (fgp_seen_slots) {
+		kvfree(fgp_seen_slots);
+		fgp_seen_slots = NULL;
 	}
 }
 
-/*
- * Lock-free runtime mapping from isolated caller -> host appId (10000..19999
- * or 0 = unmapped). Kept outside fgp_states[2] so WebUI/HMA config reloads
- * never wipe live isolated process ownership.
- *   - User 0: O(1) table indexed by (iso_appid - 90000) [20 KB].
- *   - Non-zero users (work profile / dual apps): 32-entry atomic 64-bit table
- *     packing ((u64)iso_uid << 16) | host_app so multi-user UIDs never collide.
- */
-static u16 fgp_iso_host[ISO_APPID_COUNT];
-static u64 fgp_iso_non0[FGP_ISO_NON0_MAX];
-static u32 fgp_iso_non0_next = 0U;
-static u32 fgp_iso_mapped_cnt = 0U;
+static inline int fgp_state_init(void)
+{
+	u32 i;
+
+	fgp_states = kvzalloc(2U * sizeof(struct fgp_state), GFP_KERNEL);
+	fgp_iso_host = kvzalloc(ISO_APPID_COUNT * sizeof(u16), GFP_KERNEL);
+	fgp_seen_slots = kvzalloc(BITS_TO_LONGS(FGP_MAX_PROFILES + 1U) * sizeof(unsigned long), GFP_KERNEL);
+	if (!fgp_states || !fgp_iso_host || !fgp_seen_slots) {
+		fgp_state_cleanup();
+		return -ENOMEM;
+	}
+
+	for (i = 0U; i < 2U; i++) {
+		fgp_states[i].caller_mode = FGP_CALLER_ALL;
+		fgp_states[i].flags = FGP_DEFAULT_FLAGS;
+		fgp_states[i].words = fgp_zero_word;
+		fgp_states[i].slot_mode = fgp_zero_mode;
+		fgp_states[i].rcu_safe = true;
+	}
+	fgp_active_idx = 0U;
+	fgp_ss_tgid = 0U;
+	fgp_iso_non0_next = 0U;
+	fgp_iso_mapped_cnt = 0U;
+	memset(fgp_iso_non0, 0, sizeof(fgp_iso_non0));
+	return 0;
+}
 
 static __always_inline u32 fgp_iso_table_get(u32 iso_user, u32 iso_app)
 {
@@ -707,9 +736,12 @@ static noinline kuid_t fgp_handle_ctl(u32 cmd, struct pt_regs *uregs)
 				u32 cur_mode = (u32)act->slot_mode[slot];
 				u32 pcnt = (act->active_profiles > 255U) ? 255U : act->active_profiles;
 
-				res = (READ_ONCE(fgp_backend_type) & 0x3U) |
+				u32 btype = READ_ONCE(fgp_backend_type);
+
+				res = (btype & 0x3U) |
 				      ((cur_mode & 0x3U) << 2) |
 				      ((act->caller_mode & 0x1U) << 4) |
+				      (((btype >> 2) & 0x3U) << 5) |
 				      ((act->flags & FGP_FLAG_MASK) << 8) |
 				      ((pcnt & 0xFFU) << 16);
 				ok = true;
